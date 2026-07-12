@@ -1,0 +1,9 @@
+aiogram==2.25.1
+telethon==1.28.5
+pillow
+pandas
+openpyxl
+beautifulsoup4
+aiohttp
+requests
+python-docx
