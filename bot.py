@@ -39,6 +39,7 @@ CHANNELS_FILE = 'saved_channels.json'
 SESSIONS_DIR = 'telegram_sessions'
 IMAGES_DIR = 'temp_images'
 UPLOADS_DIR = 'uploads'
+STATS_FILE = 'bot_stats.json'  # Файл для статистики
 
 UTC_PLUS_10 = timezone(timedelta(hours=10))
 MAX_PERIOD_DAYS = 30
@@ -57,6 +58,32 @@ user_data = {}
 auth_data = {}
 stop_flags = {}
 MASTER_SESSION = None
+
+# ========== РАБОТА СО СТАТИСТИКОЙ ==========
+def load_stats():
+    """Загружает статистику из файла"""
+    if os.path.exists(STATS_FILE):
+        with open(STATS_FILE, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    return {"unique_users": [], "total_launches": 0, "daily_stats": {}}
+
+def save_stats(stats):
+    """Сохраняет статистику в файл"""
+    with open(STATS_FILE, 'w', encoding='utf-8') as f:
+        json.dump(stats, f, ensure_ascii=False, indent=2)
+
+def update_stats(user_id):
+    """Обновляет статистику при новом запуске /start"""
+    stats = load_stats()
+    if user_id not in stats["unique_users"]:
+        stats["unique_users"].append(user_id)
+    stats["total_launches"] += 1
+    today = datetime.now().strftime("%Y-%m-%d")
+    if today not in stats["daily_stats"]:
+        stats["daily_stats"][today] = []
+    if user_id not in stats["daily_stats"][today]:
+        stats["daily_stats"][today].append(user_id)
+    save_stats(stats)
 
 # ========== РАБОТА С ФАЙЛАМИ ==========
 def load_channels():
@@ -327,6 +354,7 @@ def get_main_keyboard(user_id):
             KeyboardButton("❓ Помощь"),
             KeyboardButton("⏹️ Стоп"),
             KeyboardButton("🔄 Собрать всё"),
+            KeyboardButton("📊 Статистика"),  # Новая кнопка статистики
             KeyboardButton("🚪 Выйти")
         )
     else:
@@ -398,6 +426,9 @@ def get_auth_keyboard():
 @dp.message_handler(commands=['start'])
 async def start(message: types.Message):
     user_id = message.from_user.id
+    # Обновляем статистику при каждом запуске
+    update_stats(user_id)
+    
     channels = load_channels()
     
     if is_admin(user_id):
@@ -406,7 +437,8 @@ async def start(message: types.Message):
             "⚡️ Мои возможности:\n"
             "• Поиск по добавленным группам\n"
             "• Управление списком групп (добавление, удаление)\n"
-            "• Импорт/экспорт списка групп из Excel/TXT\n\n"
+            "• Импорт/экспорт списка групп из Excel/TXT\n"
+            "• Просмотр статистики работы бота\n\n"
             "👇 Используй кнопки внизу экрана"
         )
     else:
@@ -421,6 +453,42 @@ async def start(message: types.Message):
     if not MASTER_SESSION and is_admin(user_id):
         text += "\n\n⚠️ Нажми 🔍 Поиск для авторизации"
     
+    await message.reply(text, reply_markup=get_main_keyboard(user_id))
+
+@dp.message_handler(commands=['stats'])
+async def stats_command(message: types.Message):
+    """Команда /stats для администратора"""
+    user_id = message.from_user.id
+    if not is_admin(user_id):
+        await message.reply("❌ Только администратор может просматривать статистику")
+        return
+    await show_stats_message(message)
+
+async def show_stats_message(message: types.Message):
+    """Показывает статистику (используется и для кнопки)"""
+    user_id = message.from_user.id
+    stats = load_stats()
+    today = datetime.now().strftime("%Y-%m-%d")
+    active_today = len(stats["daily_stats"].get(today, []))
+    
+    # Активные за последние 7 дней (уникальные)
+    last_7_days = []
+    for i in range(7):
+        d = (datetime.now() - timedelta(days=i)).strftime("%Y-%m-%d")
+        if d in stats["daily_stats"]:
+            last_7_days.extend(stats["daily_stats"][d])
+    active_7_days = len(set(last_7_days))
+    
+    total_users = len(stats["unique_users"])
+    total_launches = stats["total_launches"]
+    
+    text = (
+        f"📊 Статистика бота\n\n"
+        f"👥 Всего уникальных пользователей: {total_users}\n"
+        f"🚀 Всего запусков (/start): {total_launches}\n"
+        f"📅 Активных сегодня: {active_today}\n"
+        f"📆 Активных за 7 дней: {active_7_days}\n"
+    )
     await message.reply(text, reply_markup=get_main_keyboard(user_id))
 
 @dp.message_handler(lambda m: m.text == "📋 Список каналов")
@@ -639,6 +707,7 @@ async def help_cmd(m: types.Message):
             "🔍 Поиск - начать поиск по ключевым словам в группах\n"
             "🔄 Собрать всё - все посты без фильтра\n"
             "⏹️ Стоп - остановить поиск\n"
+            "📊 Статистика - показать статистику использования бота\n"
             "🚪 Выйти - выйти из аккаунта\n\n"
             "⌨️ Свой период: 30 минут, 2 часа, 5 дней\n\n"
             "🔍 Поисковые запросы:\n"
@@ -698,6 +767,15 @@ async def back_to_menu(m: types.Message):
     if user_id in user_data:
         del user_data[user_id]
     await m.reply("Главное меню", reply_markup=get_main_keyboard(user_id))
+
+# ========== СТАТИСТИКА (кнопка) ==========
+@dp.message_handler(lambda m: m.text == "📊 Статистика")
+async def stats_button(m: types.Message):
+    user_id = m.from_user.id
+    if not is_admin(user_id):
+        await m.reply("❌ Только администратор может просматривать статистику")
+        return
+    await show_stats_message(m)
 
 # ========== АВТОРИЗАЦИЯ ==========
 async def start_auth(user_id, message):
